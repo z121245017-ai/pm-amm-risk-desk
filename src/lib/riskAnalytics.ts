@@ -174,6 +174,109 @@ export function buildDecayCurve(steps = 25): DecayCurvePoint[] {
   return pts;
 }
 
+export interface RebalanceLegOrder {
+  legIndex: number;
+  marketPda: string;
+  title: string;
+  direction: "usdcToYes" | "usdcToNo";
+  amountUsdc: number;
+  projectedPriceYes: number;
+}
+
+export interface CoherenceRebalancePlan {
+  groupPda: string;
+  initialSum: number;
+  projectedSum: number;
+  initialDriftPct: number;
+  projectedDriftPct: number;
+  orders: RebalanceLegOrder[];
+}
+
+/**
+ * Compute an iterative off-chain keeper order plan that brings multi-outcome
+ * sum(p_i) closer to 1.0 using pm-AMM price impact estimates.
+ */
+export function computeCoherenceRebalancePlan(
+  group: GroupCoherenceSnapshot,
+  marketsByPda: Map<string, MarketRiskSnapshot>,
+  opts: { tolerancePct?: number; stepUsdc?: number; maxSteps?: number } = {},
+): CoherenceRebalancePlan {
+  const tolerancePct = opts.tolerancePct ?? 1.0;
+  const stepUsdc = opts.stepUsdc ?? 5;
+  const maxSteps = opts.maxSteps ?? 12;
+
+  const simLegs = group.legs
+    .filter((l) => l.isActive && l.lEffUsdc > 0.01)
+    .map((l) => {
+      const snap = marketsByPda.get(l.marketPda);
+      return {
+        ...l,
+        reserveYesUsdc: snap?.reserveYesUsdc ?? 0,
+        reserveNoUsdc: snap?.reserveNoUsdc ?? 0,
+        lEffUsdc: l.lEffUsdc,
+        simPrice: l.priceYes,
+      };
+    });
+
+  const sumPrices = () => simLegs.reduce((acc, l) => acc + l.simPrice, 0);
+  const initialSum = group.sumProbabilities;
+  const initialDriftPct = group.driftPct;
+  const orders: RebalanceLegOrder[] = [];
+
+  if (group.resolved || simLegs.length === 0 || initialDriftPct <= tolerancePct) {
+    return {
+      groupPda: group.groupPda,
+      initialSum,
+      projectedSum: initialSum,
+      initialDriftPct,
+      projectedDriftPct: initialDriftPct,
+      orders,
+    };
+  }
+
+  for (let step = 0; step < maxSteps; step++) {
+    const curSum = sumPrices();
+    const curDriftPct = Math.abs(curSum - 1) * 100;
+    if (curDriftPct <= tolerancePct) break;
+
+    const buyYes = curSum < 1;
+    const candidate = [...simLegs].sort((a, b) =>
+      buyYes ? a.simPrice - b.simPrice : b.simPrice - a.simPrice,
+    )[0];
+
+    const deltaProb = expectedDriftAfterBet(
+      candidate.reserveYesUsdc,
+      candidate.reserveNoUsdc,
+      candidate.lEffUsdc,
+      stepUsdc,
+      buyYes ? "yes" : "no",
+    );
+    const signedDeltaProb = buyYes ? Math.abs(deltaProb) : -Math.abs(deltaProb);
+    const nextPrice = Math.min(0.99, Math.max(0.01, candidate.simPrice + signedDeltaProb));
+    if (Math.abs(nextPrice - candidate.simPrice) < 1e-6) break;
+
+    candidate.simPrice = nextPrice;
+    orders.push({
+      legIndex: candidate.index,
+      marketPda: candidate.marketPda,
+      title: candidate.title,
+      direction: buyYes ? "usdcToYes" : "usdcToNo",
+      amountUsdc: stepUsdc,
+      projectedPriceYes: nextPrice,
+    });
+  }
+
+  const projectedSum = sumPrices();
+  return {
+    groupPda: group.groupPda,
+    initialSum,
+    projectedSum,
+    initialDriftPct,
+    projectedDriftPct: Math.abs(projectedSum - 1) * 100,
+    orders,
+  };
+}
+
 /** Measure multi-outcome sum(p_i) drift vs 100% and suggest a corrective trade. */
 export function analyzeGroupCoherence(
   groupPda: string,
@@ -215,16 +318,16 @@ export function analyzeGroupCoherence(
       const direction = buyYes ? "usdcToYes" : "usdcToNo";
       const side = buyYes ? "yes" : "no";
       const suggestedBetUsdc = 5;
-      const singleLegDeltaPct = expectedDriftAfterBet(
-        snap.reserveYesUsdc * RAW_USDC,
-        snap.reserveNoUsdc * RAW_USDC,
-        snap.lEff * RAW_USDC,
+      const singleLegDeltaProb = expectedDriftAfterBet(
+        snap.reserveYesUsdc,
+        snap.reserveNoUsdc,
+        snap.lEff,
         suggestedBetUsdc,
         side,
       );
       const projectedDriftPct = Math.max(
         0,
-        Math.abs((sum - 1) * 100 + (buyYes ? Math.abs(singleLegDeltaPct) : -Math.abs(singleLegDeltaPct))),
+        Math.abs((sum - 1) * 100 + (buyYes ? Math.abs(singleLegDeltaProb) * 100 : -Math.abs(singleLegDeltaProb) * 100)),
       );
       recommendedAction = {
         legIndex: targetLeg.index,

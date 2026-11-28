@@ -8,6 +8,7 @@ import {
   analyzeMarketRisk,
   buildDecayCurve,
   buildLvrCurve,
+  computeCoherenceRebalancePlan,
 } from "../src/lib/riskAnalytics";
 import { marketState, minOutput, quoteSwap } from "../src/lib/pm-amm-helpers";
 
@@ -226,5 +227,42 @@ describe("pm-amm-risk-desk analytics & exact quote accuracy", () => {
     const snap = analyzeMarketRisk(PublicKey.default.toBase58(), m, start + 100);
     expect(snap.marketId).toBeGreaterThan(Number.MAX_SAFE_INTEGER);
     expect(snap.isActive).toBe(true);
+  });
+
+  it("computes multi-step coherence rebalance plan that reduces drift", () => {
+    const start = 1_700_000_000;
+    const end = start + 86_400;
+    const now = start + 1_000;
+    const groupPk = PublicKey.unique();
+    const legs = [
+      analyzeMarketRisk(
+        PublicKey.unique().toBase58(),
+        makeMockMarket({ id: 21, name: "Leg 1", startTs: start, endTs: end, lastAccrualTs: start, lZeroUsdc: 0.2, z: 0.3, group: groupPk }),
+        now,
+      ),
+      analyzeMarketRisk(
+        PublicKey.unique().toBase58(),
+        makeMockMarket({ id: 22, name: "Leg 2", startTs: start, endTs: end, lastAccrualTs: start, lZeroUsdc: 0.2, z: 0.4, group: groupPk }),
+        now,
+      ),
+    ];
+    const map = new Map(legs.map((l) => [l.pda, l]));
+    const group: GroupMarketAccount = {
+      authority: PublicKey.default,
+      groupId: new BN(42),
+      startTs: new BN(start),
+      endTs: new BN(end),
+      legCount: 2,
+      legs: legs.map((l) => new PublicKey(l.pda)),
+      resolved: false,
+      winningLeg: 0xff,
+      bump: 255,
+      name: encodeName("Overpriced Pair"),
+      totalSeededBps: 10_000,
+    };
+    const coh = analyzeGroupCoherence(groupPk.toBase58(), group, map);
+    const plan = computeCoherenceRebalancePlan(coh, map, { stepUsdc: 5, maxSteps: 8 });
+    expect(plan.orders.length).toBeGreaterThan(0);
+    expect(plan.projectedDriftPct).toBeLessThan(plan.initialDriftPct);
   });
 });
