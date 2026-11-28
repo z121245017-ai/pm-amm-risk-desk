@@ -1,5 +1,8 @@
 # pm-AMM Risk Desk & Coherence Studio
 
+- **Live Devnet App**: https://z121245017-ai.github.io/pm-amm-risk-desk/
+- **Repository**: https://github.com/z121245017-ai/pm-amm-risk-desk
+
 An interactive Solana devnet risk studio, exact-quote execution desk, and multi-outcome coherence scanner built on top of [`@pm-amm/sdk`](https://predict-pm-amm.dev/) (`GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y`).
 
 ## What It Solves
