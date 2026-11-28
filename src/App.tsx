@@ -19,6 +19,7 @@ import {
   analyzeMarketRisk,
   buildDecayCurve,
   buildLvrCurve,
+  computeCoherenceRebalancePlan,
   type GroupCoherenceSnapshot,
   type MarketRiskSnapshot,
 } from "./lib/riskAnalytics";
@@ -85,6 +86,7 @@ export default function App() {
   const [txLogs, setTxLogs] = useState<TxLogItem[]>([]);
   const [importPromptOpen, setImportPromptOpen] = useState(false);
   const [importValue, setImportValue] = useState("");
+  const [expandedGroupPda, setExpandedGroupPda] = useState<string | null>(null);
 
   // Create market quick modal state
   const [newName, setNewName] = useState("Will SOL stay above $150 this week?");
@@ -148,9 +150,13 @@ export default function App() {
     if (client) void loadOnChainData();
   }, [client, loadOnChainData]);
 
+  const marketsByPda = useMemo(
+    () => new Map(markets.map((m) => [m.pda, m])),
+    [markets],
+  );
   const selectedMarket = useMemo(
-    () => markets.find((m) => m.pda === selectedPda) ?? null,
-    [markets, selectedPda],
+    () => marketsByPda.get(selectedPda ?? "") ?? null,
+    [marketsByPda, selectedPda],
   );
 
   // Load selected market's LP position for burner
@@ -835,31 +841,61 @@ export default function App() {
                     {g.recommendedAction && (
                       <div style={{ marginTop: 8, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                         <span>{g.recommendedAction.reason}</span>
-                        <button
-                          className="btn primary"
-                          disabled={busyAction !== null || !client}
-                          onClick={() => {
-                            const targetSnap = markets.find(
-                              (m) => m.pda === g.recommendedAction!.marketPda,
-                            );
-                            if (!targetSnap) return;
-                            const q = quoteSwap(
-                              targetSnap.rawAccount,
-                              g.recommendedAction!.direction,
-                              g.recommendedAction!.suggestedBetUsdc * RAW_USDC,
-                            );
-                            void runSwap(
-                              targetSnap.pda,
-                              g.recommendedAction!.direction,
-                              g.recommendedAction!.suggestedBetUsdc,
-                              minOutput(q, 150),
-                            );
-                          }}
-                        >
-                          Execute ${g.recommendedAction.suggestedBetUsdc} Arb Trade
-                        </button>
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                          <button
+                            className="btn"
+                            onClick={() =>
+                              setExpandedGroupPda((prev) => (prev === g.groupPda ? null : g.groupPda))
+                            }
+                          >
+                            {expandedGroupPda === g.groupPda ? "Hide Keeper Plan" : "Preview Keeper Plan"}
+                          </button>
+                          <button
+                            className="btn primary"
+                            disabled={busyAction !== null || !client}
+                            onClick={() => {
+                              const targetSnap = marketsByPda.get(g.recommendedAction!.marketPda);
+                              if (!targetSnap) return;
+                              const q = quoteSwap(
+                                targetSnap.rawAccount,
+                                g.recommendedAction!.direction,
+                                g.recommendedAction!.suggestedBetUsdc * RAW_USDC,
+                              );
+                              void runSwap(
+                                targetSnap.pda,
+                                g.recommendedAction!.direction,
+                                g.recommendedAction!.suggestedBetUsdc,
+                                minOutput(q, 150),
+                              );
+                            }}
+                          >
+                            Execute ${g.recommendedAction.suggestedBetUsdc} Arb Trade
+                          </button>
+                        </div>
                       </div>
                     )}
+                    {expandedGroupPda === g.groupPda && (() => {
+                      const plan = computeCoherenceRebalancePlan(g, marketsByPda, {
+                        stepUsdc: 5,
+                        maxSteps: 6,
+                      });
+                      return (
+                        <div className="card" style={{ marginTop: 8, padding: "8px 10px" }}>
+                          <div className="mono" style={{ fontSize: 12 }}>
+                            Multi-Step Keeper Simulation: Drift{" "}
+                            <strong>{plan.initialDriftPct.toFixed(2)}%</strong> →{" "}
+                            <strong>{plan.projectedDriftPct.toFixed(2)}%</strong> (Σ{" "}
+                            {(plan.initialSum * 100).toFixed(1)}% →{" "}
+                            {(plan.projectedSum * 100).toFixed(1)}%)
+                          </div>
+                          {plan.orders.map((o, idx) => (
+                            <div key={`${o.marketPda}-${idx}`} className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+                              Step {idx + 1}: {o.direction} ${o.amountUsdc} on &quot;{o.title}&quot; → projected YES {(o.projectedPriceYes * 100).toFixed(1)}%
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ))}
               </div>
