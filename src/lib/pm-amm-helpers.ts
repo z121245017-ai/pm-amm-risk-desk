@@ -34,14 +34,17 @@ export interface MarketState {
 }
 
 const nowSecs = () => Math.floor(Date.now() / 1000);
+const bnToNum = (v: { toString(): string } | number | bigint): number =>
+  typeof v === "number" ? v : Number(v.toString());
 
 /** State of a market as the program would see it at `now` (after accrual). */
 export function marketState(m: MarketAccount, now = nowSecs()): MarketState {
-  const endTs = m.endTs.toNumber();
+  const endTs = bnToNum(m.endTs);
+  const lastAccrualTs = bnToNum(m.lastAccrualTs);
   const lZero = i80f48ToNumber(m.lZero);
   const secondsLeft = Math.max(endTs - now, 0);
   const lEff = lZero * Math.sqrt(Math.max(endTs - now, 1));
-  const lLast = lZero * Math.sqrt(Math.max(endTs - m.lastAccrualTs.toNumber(), 1));
+  const lLast = lZero * Math.sqrt(Math.max(endTs - lastAccrualTs, 1));
   const scale = lLast > 0 ? lEff / lLast : 0;
   const x = i80f48ToNumber(m.reserveYes) * scale;
   const y = i80f48ToNumber(m.reserveNo) * scale;

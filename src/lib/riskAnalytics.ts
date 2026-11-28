@@ -17,6 +17,8 @@ import {
 import { marketState } from "./pm-amm-helpers";
 
 const RAW_USDC = 1_000_000;
+const bnToNum = (v: { toString(): string } | number | bigint): number =>
+  typeof v === "number" ? v : Number(v.toString());
 
 export interface MarketRiskSnapshot {
   pda: string;
@@ -117,7 +119,7 @@ export function analyzeMarketRisk(
 
   return {
     pda,
-    marketId: account.marketId.toNumber(),
+    marketId: bnToNum(account.marketId),
     title: decodeMarketLabel(account.name),
     priceYes: state.price,
     priceNo: 1 - state.price,
@@ -129,10 +131,10 @@ export function analyzeMarketRisk(
     dailyLvrUsdc,
     dailyLvrPct,
     terminalWealth50PctUsdc: expectedTerminalWealth(currentPoolUsdc),
-    startTs: account.startTs.toNumber(),
-    endTs: account.endTs.toNumber(),
+    startTs: bnToNum(account.startTs),
+    endTs: bnToNum(account.endTs),
     secondsLeft: state.secondsLeft,
-    totalLpShares: Number(account.totalLpShares.toString()) / RAW_USDC,
+    totalLpShares: bnToNum(account.totalLpShares) / RAW_USDC,
     isActive: !state.resolved && !state.expired,
     isExpired: state.expired,
     isResolved: state.resolved,
@@ -239,7 +241,7 @@ export function analyzeGroupCoherence(
 
   return {
     groupPda,
-    groupId: group.groupId.toNumber(),
+    groupId: bnToNum(group.groupId),
     title: decodeMarketLabel(group.name),
     legCount: group.legCount,
     resolved: group.resolved,

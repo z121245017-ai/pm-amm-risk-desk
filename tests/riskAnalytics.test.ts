@@ -209,4 +209,22 @@ describe("pm-amm-risk-desk analytics & exact quote accuracy", () => {
     expect(coh.recommendedAction?.direction).toBe("usdcToYes");
     expect(coh.recommendedAction?.legIndex).toBe(0);
   });
+
+  it("handles u64 values exceeding 53-bit integer limit safely without throwing", () => {
+    const start = 1_700_000_000;
+    const end = start + 86_400;
+    const m = makeMockMarket({
+      id: 1,
+      name: "Large ID Market",
+      startTs: start,
+      endTs: end,
+      lastAccrualTs: start,
+      lZeroUsdc: 1,
+    });
+    m.marketId = new BN("9007199254740999");
+    m.totalLpShares = new BN("1844674407370955161");
+    const snap = analyzeMarketRisk(PublicKey.default.toBase58(), m, start + 100);
+    expect(snap.marketId).toBeGreaterThan(Number.MAX_SAFE_INTEGER);
+    expect(snap.isActive).toBe(true);
+  });
 });

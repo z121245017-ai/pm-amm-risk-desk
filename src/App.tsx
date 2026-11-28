@@ -43,6 +43,8 @@ interface TxLogItem {
 }
 
 const RAW_USDC = 1_000_000;
+const bnToNum = (v: { toString(): string } | number | bigint): number =>
+  typeof v === "number" ? v : Number(v.toString());
 
 function formatErr(err: unknown): string {
   const mapped = mapAnchorError(err);
@@ -101,19 +103,34 @@ export default function App() {
       const now = Math.floor(Date.now() / 1000);
       const [rawMarkets, rawGroups] = await Promise.all([
         client.fetchAllMarkets(443),
-        client.fetchAllGroups(),
+        client.fetchAllGroups().catch(() => []),
       ]);
-      const snaps = rawMarkets
-        .map((row) => analyzeMarketRisk(row.publicKey.toBase58(), row.account, now))
-        .sort((a, b) => {
-          if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
-          return b.poolValueUsdc - a.poolValueUsdc || b.marketId - a.marketId;
-        });
+      const snaps: MarketRiskSnapshot[] = [];
+      for (const row of rawMarkets) {
+        try {
+          const snap = analyzeMarketRisk(row.publicKey.toBase58(), row.account, now);
+          if (Number.isFinite(snap.marketId) && Number.isFinite(snap.priceYes)) {
+            snaps.push(snap);
+          }
+        } catch {
+          // Skip malformed legacy/test devnet accounts rather than failing the whole scan.
+        }
+      }
+      snaps.sort((a, b) => {
+        if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+        return b.poolValueUsdc - a.poolValueUsdc || b.marketId - a.marketId;
+      });
 
       const byPda = new Map(snaps.map((s) => [s.pda, s]));
-      const groupSnaps = rawGroups
-        .map((g) => analyzeGroupCoherence(g.publicKey.toBase58(), g.account, byPda))
-        .sort((a, b) => b.driftPct - a.driftPct);
+      const groupSnaps: GroupCoherenceSnapshot[] = [];
+      for (const g of rawGroups) {
+        try {
+          groupSnaps.push(analyzeGroupCoherence(g.publicKey.toBase58(), g.account, byPda));
+        } catch {
+          // Skip malformed group accounts safely.
+        }
+      }
+      groupSnaps.sort((a, b) => b.driftPct - a.driftPct);
 
       setMarkets(snaps);
       setGroups(groupSnaps);
@@ -209,8 +226,8 @@ export default function App() {
 
   const lpPnl = useMemo(() => {
     if (!selectedMarket || !lpPos) return null;
-    const shares = lpPos.shares.toNumber() / RAW_USDC;
-    const deposited = lpPos.collateralDeposited.toNumber() / RAW_USDC;
+    const shares = bnToNum(lpPos.shares) / RAW_USDC;
+    const deposited = bnToNum(lpPos.collateralDeposited) / RAW_USDC;
     if (shares <= 0) return null;
     return lpPositionPnl(
       shares,
@@ -218,10 +235,10 @@ export default function App() {
       deposited,
       Math.min(0.995, Math.max(0.005, selectedMarket.priceYes)),
       selectedMarket.lEff,
-      Number(selectedMarket.rawAccount.cumYesPerShare.toString()) / 2 ** 48 / RAW_USDC,
-      Number(selectedMarket.rawAccount.cumNoPerShare.toString()) / 2 ** 48 / RAW_USDC,
-      Number(lpPos.yesPerShareCheckpoint.toString()) / 2 ** 48 / RAW_USDC,
-      Number(lpPos.noPerShareCheckpoint.toString()) / 2 ** 48 / RAW_USDC,
+      bnToNum(selectedMarket.rawAccount.cumYesPerShare) / 2 ** 48 / RAW_USDC,
+      bnToNum(selectedMarket.rawAccount.cumNoPerShare) / 2 ** 48 / RAW_USDC,
+      bnToNum(lpPos.yesPerShareCheckpoint) / 2 ** 48 / RAW_USDC,
+      bnToNum(lpPos.noPerShareCheckpoint) / 2 ** 48 / RAW_USDC,
       0,
       0,
       selectedMarket.reserveYesUsdc,
@@ -445,6 +462,13 @@ export default function App() {
 
         {(walletError || chainError || actionError) && (
           <div className="error-banner">{actionError ?? chainError ?? walletError}</div>
+        )}
+        {balances && balances.sol === 0 && (
+          <div className="error-banner" style={{ background: "var(--warn-bg)", borderColor: "var(--warn)", color: "var(--warn)" }}>
+            Burner has 0 SOL for devnet tx fees (the pm-AMM faucet currently drips mUSDC before 12/01 event start; fund 0.05 devnet SOL via{" "}
+            <a href="https://faucet.solana.com" target="_blank" rel="noreferrer">faucet.solana.com</a>{" "}
+            for address <span className="mono">{publicKey?.toBase58()}</span>).
+          </div>
         )}
 
         <section className="kpi-grid">
