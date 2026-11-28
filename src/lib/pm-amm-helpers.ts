@@ -84,6 +84,66 @@ const yFromX = (x: number, L: number) => {
   return x + u * L;
 };
 
+export interface SimulatedUsdcSwapStep {
+  reserveYesUsdc: number;
+  reserveNoUsdc: number;
+  priceAfter: number;
+  estimatedOutTokens: number;
+  feeUsdc: number;
+}
+
+/**
+ * Advance `(reserveYesUsdc, reserveNoUsdc)` and `priceAfter` by one USDC swap step
+ * along the exact pm-AMM invariant `y = L(u*Phi(u) + phi(u))`, `x = y - u*L`
+ * (net of the 2% protocol USDC fee by default).
+ */
+export function simulateUsdcSwapStep(
+  reserveYesUsdc: number,
+  reserveNoUsdc: number,
+  lEffUsdc: number,
+  amountUsdc: number,
+  direction: "usdcToYes" | "usdcToNo",
+  applyFee = true,
+): SimulatedUsdcSwapStep {
+  if (lEffUsdc <= 0 || amountUsdc <= 0) {
+    const fallbackPrice =
+      lEffUsdc > 0 ? capitalPhi((reserveNoUsdc - reserveYesUsdc) / lEffUsdc) : 0.5;
+    return {
+      reserveYesUsdc,
+      reserveNoUsdc,
+      priceAfter: fallbackPrice,
+      estimatedOutTokens: 0,
+      feeUsdc: 0,
+    };
+  }
+  const feeUsdc = applyFee ? (amountUsdc * FEE_BPS) / 10_000 : 0;
+  const dIn = amountUsdc - feeUsdc;
+  if (direction === "usdcToYes") {
+    const nextReserveNoUsdc = reserveNoUsdc + dIn;
+    const nextReserveYesUsdc = xFromY(nextReserveNoUsdc, lEffUsdc);
+    const estimatedOutTokens = Math.max(0, dIn + (reserveYesUsdc - nextReserveYesUsdc));
+    const priceAfter = capitalPhi((nextReserveNoUsdc - nextReserveYesUsdc) / lEffUsdc);
+    return {
+      reserveYesUsdc: nextReserveYesUsdc,
+      reserveNoUsdc: nextReserveNoUsdc,
+      priceAfter,
+      estimatedOutTokens,
+      feeUsdc,
+    };
+  }
+  const nextReserveYesUsdc = reserveYesUsdc + dIn;
+  const nextReserveNoUsdc = yFromX(nextReserveYesUsdc, lEffUsdc);
+  const estimatedOutTokens = Math.max(0, dIn + (reserveNoUsdc - nextReserveNoUsdc));
+  const priceAfter = capitalPhi((nextReserveNoUsdc - nextReserveYesUsdc) / lEffUsdc);
+  return {
+    reserveYesUsdc: nextReserveYesUsdc,
+    reserveNoUsdc: nextReserveNoUsdc,
+    priceAfter,
+    estimatedOutTokens,
+    feeUsdc,
+  };
+}
+
 /** Gross curve output for `dIn` (raw units, after the input fee). */
 function curveOut(s: MarketState, dir: SwapDirection, dIn: number): number {
   const { x, y, lEff: L } = s;

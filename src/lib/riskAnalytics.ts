@@ -14,7 +14,7 @@ import {
   poolValue,
   sumProbabilities,
 } from "@pm-amm/sdk/math";
-import { marketState } from "./pm-amm-helpers";
+import { marketState, simulateUsdcSwapStep } from "./pm-amm-helpers.ts";
 
 const RAW_USDC = 1_000_000;
 const bnToNum = (v: { toString(): string } | number | bigint): number =>
@@ -180,6 +180,9 @@ export interface RebalanceLegOrder {
   title: string;
   direction: "usdcToYes" | "usdcToNo";
   amountUsdc: number;
+  estimatedOutTokens: number;
+  reserveYesUsdc: number;
+  reserveNoUsdc: number;
   projectedPriceYes: number;
 }
 
@@ -194,7 +197,7 @@ export interface CoherenceRebalancePlan {
 
 /**
  * Compute an iterative off-chain keeper order plan that brings multi-outcome
- * sum(p_i) closer to 1.0 using pm-AMM price impact estimates.
+ * sum(p_i) closer to 1.0 using exact pm-AMM invariant reserve & price updates.
  */
 export function computeCoherenceRebalancePlan(
   group: GroupCoherenceSnapshot,
@@ -205,20 +208,32 @@ export function computeCoherenceRebalancePlan(
   const stepUsdc = opts.stepUsdc ?? 5;
   const maxSteps = opts.maxSteps ?? 12;
 
+  const inactiveSum = group.legs
+    .filter((l) => !(l.isActive && l.lEffUsdc > 0.01))
+    .reduce((acc, l) => acc + l.priceYes, 0);
+
   const simLegs = group.legs
     .filter((l) => l.isActive && l.lEffUsdc > 0.01)
     .map((l) => {
       const snap = marketsByPda.get(l.marketPda);
+      let reserveYesUsdc = snap?.reserveYesUsdc ?? 0;
+      let reserveNoUsdc = snap?.reserveNoUsdc ?? 0;
+      if (reserveYesUsdc <= 0 && reserveNoUsdc <= 0) {
+        const clamped = Math.min(0.999, Math.max(0.001, l.priceYes));
+        const u = phiInv(clamped);
+        reserveNoUsdc = l.lEffUsdc * (u * clamped + phi(u));
+        reserveYesUsdc = reserveNoUsdc - u * l.lEffUsdc;
+      }
       return {
         ...l,
-        reserveYesUsdc: snap?.reserveYesUsdc ?? 0,
-        reserveNoUsdc: snap?.reserveNoUsdc ?? 0,
+        reserveYesUsdc,
+        reserveNoUsdc,
         lEffUsdc: l.lEffUsdc,
         simPrice: l.priceYes,
       };
     });
 
-  const sumPrices = () => simLegs.reduce((acc, l) => acc + l.simPrice, 0);
+  const sumPrices = () => inactiveSum + simLegs.reduce((acc, l) => acc + l.simPrice, 0);
   const initialSum = group.sumProbabilities;
   const initialDriftPct = group.driftPct;
   const orders: RebalanceLegOrder[] = [];
@@ -244,24 +259,29 @@ export function computeCoherenceRebalancePlan(
       buyYes ? a.simPrice - b.simPrice : b.simPrice - a.simPrice,
     )[0];
 
-    const deltaProb = expectedDriftAfterBet(
+    const direction = buyYes ? "usdcToYes" : "usdcToNo";
+    const stepRes = simulateUsdcSwapStep(
       candidate.reserveYesUsdc,
       candidate.reserveNoUsdc,
       candidate.lEffUsdc,
       stepUsdc,
-      buyYes ? "yes" : "no",
+      direction,
     );
-    const signedDeltaProb = buyYes ? Math.abs(deltaProb) : -Math.abs(deltaProb);
-    const nextPrice = Math.min(0.99, Math.max(0.01, candidate.simPrice + signedDeltaProb));
+    const nextPrice = Math.min(0.995, Math.max(0.005, stepRes.priceAfter));
     if (Math.abs(nextPrice - candidate.simPrice) < 1e-6) break;
 
+    candidate.reserveYesUsdc = stepRes.reserveYesUsdc;
+    candidate.reserveNoUsdc = stepRes.reserveNoUsdc;
     candidate.simPrice = nextPrice;
     orders.push({
       legIndex: candidate.index,
       marketPda: candidate.marketPda,
       title: candidate.title,
-      direction: buyYes ? "usdcToYes" : "usdcToNo",
+      direction,
       amountUsdc: stepUsdc,
+      estimatedOutTokens: stepRes.estimatedOutTokens,
+      reserveYesUsdc: stepRes.reserveYesUsdc,
+      reserveNoUsdc: stepRes.reserveNoUsdc,
       projectedPriceYes: nextPrice,
     });
   }
